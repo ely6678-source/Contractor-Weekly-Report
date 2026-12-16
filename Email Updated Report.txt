@@ -1,0 +1,71 @@
+Option Explicit
+
+Public Sub EmailWeeklyReport()
+
+    Dim olApp As Object
+    Dim olMail As Object
+
+    Dim savePath As String
+    Dim FileName As String
+    Dim attachmentPath As String
+
+    On Error GoTo ErrorHandler
+
+    CleanupArchivedSheets
+
+    LockAdminControls
+
+    ThisWorkbook.Save
+
+    savePath = "S:\OpsRptng\ITS\ReportBuilder\ArchivedContractorDatabaseReports"
+
+    FileName = _
+        "ContractorDatabase_" & _
+        Format(Date, "yyyymmdd") & _
+        ".xlsm"
+
+    attachmentPath = savePath & "\" & FileName
+
+    ThisWorkbook.SaveCopyAs attachmentPath
+
+    Set olApp = CreateObject("Outlook.Application")
+    Set olMail = olApp.CreateItem(0)
+
+    With olMail
+
+        .To = "Mukesh.Patel@ssa.gov"
+
+        .CC = _
+            "Jennifer.DuBois@ssa.gov;" & _
+            "Lindsay.Antonelli@ssa.gov"
+
+        .Subject = "Weekly Contractor Data"
+
+        .Body = _
+            "Please find the attached Contractor Data Report."
+
+        .Attachments.Add attachmentPath
+
+        .Display
+
+    End With
+
+    MsgBox _
+        "Email created successfully." & vbCrLf & _
+        "Attachment: " & FileName, _
+        vbInformation, _
+        "Email Ready"
+
+    Exit Sub
+
+ErrorHandler:
+
+    MsgBox _
+        "Email creation failed." & vbCrLf & vbCrLf & _
+        "Error " & Err.Number & ": " & _
+        Err.Description, _
+        vbCritical, _
+        "Email Error"
+
+End Sub
+

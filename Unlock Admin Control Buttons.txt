@@ -1,0 +1,40 @@
+Option Explicit
+
+Private Const ADMIN_PASSWORD As String = "admin123"
+
+Public Sub AdminUnlock()
+
+    Dim enteredPassword As String
+    Dim shp As Shape
+
+    enteredPassword = InputBox( _
+        "Enter administrator password:", _
+        "Administrator Access")
+
+    If enteredPassword <> ADMIN_PASSWORD Then
+
+        MsgBox "Invalid password.", vbCritical, "Access Denied"
+        Exit Sub
+
+    End If
+
+    Set shp = ActiveSheet.Shapes("ButtonCover")
+
+    shp.ZOrder msoSendToBack
+    shp.Visible = msoFalse
+
+    MsgBox "Administrative controls unlocked.", vbInformation
+
+End Sub
+
+Public Sub LockAdminControls()
+
+    Dim shp As Shape
+
+    Set shp = ActiveSheet.Shapes("ButtonCover")
+
+    shp.Visible = msoTrue
+    shp.ZOrder msoBringToFront
+
+End Sub
+

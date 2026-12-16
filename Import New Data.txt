@@ -1,0 +1,695 @@
+Option Explicit
+
+Public Sub ImportLatestContractorReportFromOutlook()
+
+    Const ATTACHMENT_PREFIX As String = _
+        "active contractors on contracts"
+
+    Dim outlookApp As Object
+    Dim outlookNamespace As Object
+    Dim inboxFolder As Object
+    Dim inboxItems As Object
+    Dim mailItem As Object
+    Dim attachment As Object
+
+    Dim sourceWorkbook As Workbook
+    Dim sourceSheet As Worksheet
+    Dim destinationSheet As Worksheet
+
+    Dim attachmentPath As String
+    Dim attachmentName As String
+    Dim messageSubject As String
+    Dim messageSender As String
+    Dim messageReceived As Date
+
+    Dim sourceLastRow As Long
+    Dim sourceLastColumn As Long
+    Dim importedRows As Long
+    Dim incompleteConcatCount As Long
+    Dim itemNumber As Long
+
+    Dim sourceData As Variant
+    Dim outputData As Variant
+
+    Dim rowNumber As Long
+    Dim columnNumber As Long
+
+    Dim lastNameText As String
+    Dim firstNameText As String
+    Dim contractNumberText As String
+
+    Dim originalCalculation As XlCalculation
+    Dim originalScreenUpdating As Boolean
+    Dim originalEnableEvents As Boolean
+    Dim originalDisplayAlerts As Boolean
+
+    Dim attachmentFound As Boolean
+    Dim settingsChanged As Boolean
+
+    Dim completionMessage As String
+    Dim errorNumber As Long
+    Dim errorDescription As String
+
+    On Error GoTo ImportError
+
+    ' Preserve the current Excel settings.
+    With Application
+
+        originalScreenUpdating = .ScreenUpdating
+        originalEnableEvents = .EnableEvents
+        originalDisplayAlerts = .DisplayAlerts
+        originalCalculation = .Calculation
+
+        .ScreenUpdating = False
+        .EnableEvents = False
+        .DisplayAlerts = False
+        .Calculation = xlCalculationManual
+        .StatusBar = _
+            "Searching Outlook for the latest contractor report..."
+
+    End With
+
+    settingsChanged = True
+
+    Set outlookApp = GetOutlookApplication()
+
+    If outlookApp Is Nothing Then
+
+        Err.Raise _
+            vbObjectError + 1000, _
+            "ImportLatestContractorReportFromOutlook", _
+            "Microsoft Outlook could not be opened."
+
+    End If
+
+    Set outlookNamespace = outlookApp.GetNamespace("MAPI")
+
+    ' Outlook default Inbox folder number is 6.
+    Set inboxFolder = outlookNamespace.GetDefaultFolder(6)
+    Set inboxItems = inboxFolder.Items
+
+    ' Search messages from newest to oldest. Because the search is
+    ' sorted in descending ReceivedTime order, the first matching
+    ' attachment found is from the latest qualifying message.
+    inboxItems.Sort "[ReceivedTime]", True
+
+    For itemNumber = 1 To inboxItems.Count
+
+        Set mailItem = Nothing
+
+        On Error Resume Next
+        Set mailItem = inboxItems.Item(itemNumber)
+        On Error GoTo ImportError
+
+        If Not mailItem Is Nothing Then
+
+            ' Outlook MailItem class number is 43.
+            If mailItem.Class = 43 Then
+
+                If mailItem.Attachments.Count > 0 Then
+
+                    For Each attachment In mailItem.Attachments
+
+                        attachmentName = CStr(attachment.FileName)
+
+                        If IsQualifyingContractorAttachment( _
+                            attachmentName, _
+                            ATTACHMENT_PREFIX) Then
+
+                            messageSubject = CStr(mailItem.Subject)
+                            messageSender = CStr(mailItem.SenderName)
+                            messageReceived = mailItem.ReceivedTime
+
+                            attachmentPath = _
+                                BuildTemporaryAttachmentPath( _
+                                    attachmentName)
+
+                            attachment.SaveAsFile attachmentPath
+
+                            attachmentFound = True
+                            Exit For
+
+                        End If
+
+                    Next attachment
+
+                End If
+
+            End If
+
+        End If
+
+        If attachmentFound Then
+            Exit For
+        End If
+
+    Next itemNumber
+
+    If Not attachmentFound Then
+
+        Err.Raise _
+            vbObjectError + 1001, _
+            "ImportLatestContractorReportFromOutlook", _
+            "No Outlook Inbox message contained an Excel " & _
+            "attachment beginning with """ & _
+            ATTACHMENT_PREFIX & """ and ending in .xlsx."
+
+    End If
+
+    Application.StatusBar = _
+        "Opening " & attachmentName & "..."
+
+    Set sourceWorkbook = Workbooks.Open( _
+        FileName:=attachmentPath, _
+        UpdateLinks:=False, _
+        ReadOnly:=True, _
+        AddToMru:=False)
+
+    Set sourceSheet = sourceWorkbook.Worksheets(1)
+
+    sourceLastRow = sourceSheet.Cells( _
+        sourceSheet.rows.Count, 1).End(xlUp).Row
+
+    sourceLastColumn = sourceSheet.Cells( _
+        1, sourceSheet.Columns.Count).End(xlToLeft).Column
+
+    If sourceLastRow < 2 Then
+
+        Err.Raise _
+            vbObjectError + 1002, _
+            "ImportLatestContractorReportFromOutlook", _
+            "The attached workbook contains no contractor records."
+
+    End If
+
+    If sourceLastColumn < 5 Then
+
+        Err.Raise _
+            vbObjectError + 1003, _
+            "ImportLatestContractorReportFromOutlook", _
+            "The attached workbook does not contain the " & _
+            "expected five columns."
+
+    End If
+
+    ValidateSourceHeaders sourceSheet
+
+    sourceData = sourceSheet.Range( _
+        sourceSheet.Cells(1, 1), _
+        sourceSheet.Cells(sourceLastRow, 5)).Value2
+
+    sourceWorkbook.Close SaveChanges:=False
+    Set sourceWorkbook = Nothing
+
+    DeleteWorksheetIfPresent ThisWorkbook, "NewSheet"
+
+    Set destinationSheet = ThisWorkbook.Worksheets.Add( _
+        After:=ThisWorkbook.Worksheets( _
+            ThisWorkbook.Worksheets.Count))
+
+    destinationSheet.Name = "NewSheet"
+
+    ' Output columns:
+    ' A = Sequence
+    ' B = Last Name
+    ' C = First Name
+    ' D = Group
+    ' E = Contract Number
+    ' F = Company Name
+    ' G = Concat
+    ReDim outputData( _
+        1 To UBound(sourceData, 1), _
+        1 To 7)
+
+    ' Preserve the existing special structure of row 1.
+    outputData(1, 1) = 1
+
+    For columnNumber = 1 To 5
+
+        outputData(1, columnNumber + 1) = _
+            sourceData(1, columnNumber)
+
+    Next columnNumber
+
+    outputData(1, 7) = "Concat"
+
+    For rowNumber = 2 To UBound(sourceData, 1)
+
+        ' Add the sequence number when Last Name is populated.
+        If HasUsableValue(sourceData(rowNumber, 1)) Then
+            outputData(rowNumber, 1) = rowNumber
+        End If
+
+        ' Last Name.
+        outputData(rowNumber, 2) = _
+            sourceData(rowNumber, 1)
+
+        ' First Name.
+        outputData(rowNumber, 3) = _
+            sourceData(rowNumber, 2)
+
+        ' Group.
+        outputData(rowNumber, 4) = _
+            sourceData(rowNumber, 3)
+
+        ' Contract Number.
+        If IsError(sourceData(rowNumber, 4)) Then
+
+            outputData(rowNumber, 5) = _
+                sourceData(rowNumber, 4)
+
+            contractNumberText = vbNullString
+
+        Else
+
+            contractNumberText = _
+                NormalizeImportedContractNumber( _
+                    sourceData(rowNumber, 4))
+
+            outputData(rowNumber, 5) = _
+                contractNumberText
+
+        End If
+
+        ' Company Name.
+        outputData(rowNumber, 6) = _
+            sourceData(rowNumber, 5)
+
+        ' Build the Concat comparison key.
+        lastNameText = NormalizeImportedName( _
+            sourceData(rowNumber, 1))
+
+        firstNameText = NormalizeImportedName( _
+            sourceData(rowNumber, 2))
+
+        If Len(lastNameText) > 0 And _
+           Len(firstNameText) > 0 And _
+           Len(contractNumberText) > 0 Then
+
+            outputData(rowNumber, 7) = _
+                lastNameText & _
+                firstNameText & _
+                contractNumberText
+
+        Else
+
+            outputData(rowNumber, 7) = vbNullString
+
+            incompleteConcatCount = _
+                incompleteConcatCount + 1
+
+        End If
+
+    Next rowNumber
+
+    With destinationSheet
+
+        .Range("A1").Resize( _
+            UBound(outputData, 1), _
+            UBound(outputData, 2)).Value = outputData
+
+        .Columns("A:G").AutoFit
+
+    End With
+
+    importedRows = UBound(outputData, 1) - 1
+
+    DeleteTemporaryFile attachmentPath
+
+    RestoreImportExcelSettings _
+        originalScreenUpdating, _
+        originalEnableEvents, _
+        originalDisplayAlerts, _
+        originalCalculation
+
+    settingsChanged = False
+
+    completionMessage = _
+        "Contractor intake completed successfully."
+
+    completionMessage = _
+        completionMessage & vbCrLf & vbCrLf
+
+    completionMessage = completionMessage & _
+        "Email: " & messageSubject & vbCrLf
+
+    completionMessage = completionMessage & _
+        "Sender: " & messageSender & vbCrLf
+
+    completionMessage = completionMessage & _
+        "Received: " & _
+        Format$( _
+            messageReceived, _
+            "mm/dd/yyyy h:mm AM/PM") & vbCrLf
+
+    completionMessage = completionMessage & _
+        "Attachment: " & attachmentName & vbCrLf
+
+    completionMessage = completionMessage & _
+        "Records imported: " & _
+        Format$(importedRows, "#,##0") & vbCrLf
+
+    completionMessage = completionMessage & _
+        "Concat values created: " & _
+        Format$( _
+            importedRows - incompleteConcatCount, _
+            "#,##0")
+
+    If incompleteConcatCount > 0 Then
+
+        completionMessage = completionMessage & vbCrLf
+
+        completionMessage = completionMessage & _
+            "Incomplete Concat values: " & _
+            Format$(incompleteConcatCount, "#,##0")
+
+    End If
+
+    MsgBox _
+        completionMessage, _
+        vbInformation, _
+        "Intake complete"
+
+    Exit Sub
+
+ImportError:
+
+    errorNumber = Err.Number
+    errorDescription = Err.Description
+
+    On Error Resume Next
+
+    If Not sourceWorkbook Is Nothing Then
+        sourceWorkbook.Close SaveChanges:=False
+    End If
+
+    DeleteTemporaryFile attachmentPath
+
+    If settingsChanged Then
+
+        RestoreImportExcelSettings _
+            originalScreenUpdating, _
+            originalEnableEvents, _
+            originalDisplayAlerts, _
+            originalCalculation
+
+    End If
+
+    On Error GoTo 0
+
+    MsgBox _
+        "The contractor intake could not be completed." & _
+        vbCrLf & vbCrLf & _
+        "Error " & errorNumber & ": " & _
+        errorDescription, _
+        vbCritical, _
+        "Intake stopped"
+
+End Sub
+
+
+Private Function GetOutlookApplication() As Object
+
+    Dim outlookApp As Object
+
+    On Error Resume Next
+
+    Set outlookApp = _
+        GetObject(, "Outlook.Application")
+
+    If outlookApp Is Nothing Then
+
+        Set outlookApp = _
+            CreateObject("Outlook.Application")
+
+    End If
+
+    On Error GoTo 0
+
+    Set GetOutlookApplication = outlookApp
+
+End Function
+
+
+Private Function IsQualifyingContractorAttachment( _
+    ByVal FileName As String, _
+    ByVal expectedPrefix As String) As Boolean
+
+    Dim lowerFileName As String
+    Dim lowerPrefix As String
+
+    lowerFileName = LCase$(Trim$(FileName))
+    lowerPrefix = LCase$(Trim$(expectedPrefix))
+
+    ' The file name must begin with:
+    ' active contractors on contracts
+    If Left$(lowerFileName, Len(lowerPrefix)) <> _
+       lowerPrefix Then
+
+        Exit Function
+
+    End If
+
+    ' The file must be an .xlsx workbook.
+    If Right$(lowerFileName, 5) <> ".xlsx" Then
+        Exit Function
+    End If
+
+    IsQualifyingContractorAttachment = True
+
+End Function
+
+
+Private Function BuildTemporaryAttachmentPath( _
+    ByVal attachmentName As String) As String
+
+    Dim temporaryFolder As String
+    Dim uniquePrefix As String
+
+    temporaryFolder = Environ$("TEMP")
+
+    If Right$(temporaryFolder, 1) <> "\" Then
+        temporaryFolder = temporaryFolder & "\"
+    End If
+
+    ' Timer helps prevent a duplicate temporary name if the
+    ' procedure is run more than once during the same second.
+    uniquePrefix = _
+        Format$(Now, "yyyymmdd_hhnnss_") & _
+        Format$(CLng(Timer * 100), "00000000") & "_"
+
+    BuildTemporaryAttachmentPath = _
+        temporaryFolder & _
+        uniquePrefix & _
+        CleanFileName(attachmentName)
+
+End Function
+
+
+Private Sub DeleteTemporaryFile( _
+    ByVal temporaryFilePath As String)
+
+    If Len(temporaryFilePath) = 0 Then
+        Exit Sub
+    End If
+
+    If Len(Dir$(temporaryFilePath)) > 0 Then
+        Kill temporaryFilePath
+    End If
+
+End Sub
+
+
+Private Sub ValidateSourceHeaders( _
+    ByVal sourceSheet As Worksheet)
+
+    Dim expectedHeaders As Variant
+    Dim columnNumber As Long
+    Dim actualHeader As String
+
+    expectedHeaders = Array( _
+        "Last Name", _
+        "First Name", _
+        "Group", _
+        "Contract Number", _
+        "Company Name")
+
+    For columnNumber = 1 To 5
+
+        actualHeader = Trim$(CStr( _
+            sourceSheet.Cells( _
+                1, columnNumber).Value))
+
+        If StrComp( _
+            actualHeader, _
+            CStr(expectedHeaders(columnNumber - 1)), _
+            vbTextCompare) <> 0 Then
+
+            Err.Raise _
+                vbObjectError + 1004, _
+                "ValidateSourceHeaders", _
+                "Unexpected heading in column " & _
+                columnNumber & "." & vbCrLf & _
+                "Expected: " & _
+                expectedHeaders(columnNumber - 1) & _
+                vbCrLf & _
+                "Found: " & actualHeader
+
+        End If
+
+    Next columnNumber
+
+End Sub
+
+
+Private Sub DeleteWorksheetIfPresent( _
+    ByVal workbookObject As Workbook, _
+    ByVal worksheetName As String)
+
+    Dim existingSheet As Worksheet
+
+    On Error Resume Next
+
+    Set existingSheet = _
+        workbookObject.Worksheets(worksheetName)
+
+    On Error GoTo 0
+
+    If Not existingSheet Is Nothing Then
+        existingSheet.Delete
+    End If
+
+End Sub
+
+
+Private Function CleanFileName( _
+    ByVal FileName As String) As String
+
+    Dim invalidCharacters As Variant
+    Dim characterItem As Variant
+
+    invalidCharacters = Array( _
+        "\", _
+        "/", _
+        ":", _
+        "*", _
+        "?", _
+        """", _
+        "<", _
+        ">", _
+        "|")
+
+    CleanFileName = FileName
+
+    For Each characterItem In invalidCharacters
+
+        CleanFileName = Replace$( _
+            CleanFileName, _
+            CStr(characterItem), _
+            "_")
+
+    Next characterItem
+
+End Function
+
+
+Private Function NormalizeImportedName( _
+    ByVal sourceValue As Variant) As String
+
+    Dim normalizedText As String
+
+    If IsError(sourceValue) Then
+        Exit Function
+    End If
+
+    normalizedText = _
+        UCase$(Trim$(CStr(sourceValue)))
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        " ", _
+        vbNullString)
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        "-", _
+        vbNullString)
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        "'", _
+        vbNullString)
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        ".", _
+        vbNullString)
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        ",", _
+        vbNullString)
+
+    NormalizeImportedName = normalizedText
+
+End Function
+
+
+Private Function NormalizeImportedContractNumber( _
+    ByVal sourceValue As Variant) As String
+
+    Dim normalizedText As String
+
+    If IsError(sourceValue) Then
+        Exit Function
+    End If
+
+    normalizedText = _
+        UCase$(Trim$(CStr(sourceValue)))
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        "-", _
+        vbNullString)
+
+    normalizedText = Replace$( _
+        normalizedText, _
+        " ", _
+        vbNullString)
+
+    NormalizeImportedContractNumber = normalizedText
+
+End Function
+
+
+Private Function HasUsableValue( _
+    ByVal sourceValue As Variant) As Boolean
+
+    If IsError(sourceValue) Then
+        Exit Function
+    End If
+
+    HasUsableValue = _
+        Len(Trim$(CStr(sourceValue))) > 0
+
+End Function
+
+
+Private Sub RestoreImportExcelSettings( _
+    ByVal screenUpdatingSetting As Boolean, _
+    ByVal enableEventsSetting As Boolean, _
+    ByVal displayAlertsSetting As Boolean, _
+    ByVal calculationSetting As XlCalculation)
+
+    With Application
+
+        .ScreenUpdating = screenUpdatingSetting
+        .EnableEvents = enableEventsSetting
+        .DisplayAlerts = displayAlertsSetting
+        .Calculation = calculationSetting
+        .StatusBar = False
+
+    End With
+
+End Sub
+

@@ -1,0 +1,737 @@
+Option Explicit
+
+Private Const SYNC_MASTER_SHEET As String = "MasterList"
+Private Const SYNC_NEW_SHEET As String = "NewSheet"
+Private Const SYNC_MASTER_TABLE As String = "ML_TBL"
+
+'MasterList columns
+Private Const M_COMPANY As Long = 1
+Private Const M_LAST As Long = 2
+Private Const M_FIRST As Long = 3
+Private Const M_CONCAT As Long = 4
+Private Const M_AFFILIATION As Long = 7
+Private Const M_CONTRACT As Long = 8
+Private Const M_HELPER As Long = 17
+
+'NewSheet columns
+Private Const N_LAST As Long = 2
+Private Const N_FIRST As Long = 3
+Private Const N_GROUP As Long = 4
+Private Const N_CONTRACT As Long = 5
+Private Const N_COMPANY As Long = 6
+
+Public Sub SynchronizeMasterList()
+
+    Dim wb As Workbook
+    Dim wsMaster As Worksheet
+    Dim wsNew As Worksheet
+    Dim masterTable As ListObject
+
+    Dim exactMasterRows As Object
+    Dim exactPointers As Object
+    Dim unmatchedMasterNames As Object
+    Dim unmatchedNewNames As Object
+
+
+    Dim masterMatched() As Boolean
+    Dim newMatched() As Boolean
+
+    Dim deleteRows As Collection
+    Dim addRows As Collection
+
+    Dim lastMasterRow As Long
+    Dim lastNewRow As Long
+    Dim masterRow As Long
+    Dim newRow As Long
+    Dim pointerNumber As Long
+    Dim tableRowNumber As Long
+    Dim deleteIndex As Long
+
+    Dim exactKey As String
+    Dim nameKey As String
+    Dim key As Variant
+
+    Dim rowCollection As Collection
+    Dim masterNameRows As Collection
+    Dim newNameRows As Collection
+
+    Dim exactMatchCount As Long
+    Dim contractUpdateCount As Long
+    Dim addedCount As Long
+    Dim deletedCount As Long
+    Dim invalidMasterRows As Long
+    Dim invalidNewRows As Long
+
+    Dim validNewRows As Long
+    Dim finalMasterCount As Long
+    Dim newSheetCount As Long
+    Dim matchRate As Double
+
+    Dim backupName As String
+    Dim summaryText As String
+
+    Dim oldCalculation As XlCalculation
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim oldDisplayAlerts As Boolean
+
+    On Error GoTo SyncError
+
+    Set wb = ThisWorkbook
+
+    If Not TS_SheetExists(SYNC_MASTER_SHEET, wb) Then
+        MsgBox "The MasterList worksheet was not found.", vbCritical, "Synchronization stopped"
+        Exit Sub
+    End If
+
+    If Not TS_SheetExists(SYNC_NEW_SHEET, wb) Then
+        MsgBox "The NewSheet worksheet was not found.", vbCritical, "Synchronization stopped"
+        Exit Sub
+    End If
+
+    Set wsMaster = wb.Worksheets(SYNC_MASTER_SHEET)
+    Set wsNew = wb.Worksheets(SYNC_NEW_SHEET)
+    Set masterTable = TS_GetMasterTable(wsMaster)
+
+    If masterTable Is Nothing Then
+        MsgBox "The ML_TBL table was not found on MasterList.", vbCritical, "Synchronization stopped"
+        Exit Sub
+    End If
+
+    If Not TS_HeadersValid(wsMaster, wsNew) Then
+        Exit Sub
+    End If
+
+    lastMasterRow = wsMaster.Cells(wsMaster.rows.Count, M_LAST).End(xlUp).Row
+    lastNewRow = wsNew.Cells(wsNew.rows.Count, N_LAST).End(xlUp).Row
+
+    If lastMasterRow < 2 Then
+        MsgBox "MasterList contains no records.", vbCritical, "Synchronization stopped"
+        Exit Sub
+    End If
+
+    If lastNewRow < 2 Then
+        MsgBox "NewSheet contains no records.", vbCritical, "Synchronization stopped"
+        Exit Sub
+    End If
+
+    ReDim masterMatched(1 To lastMasterRow)
+    ReDim newMatched(1 To lastNewRow)
+
+    Set exactMasterRows = CreateObject("Scripting.Dictionary")
+    exactMasterRows.CompareMode = vbTextCompare
+
+    Set exactPointers = CreateObject("Scripting.Dictionary")
+    exactPointers.CompareMode = vbTextCompare
+
+    Set unmatchedMasterNames = CreateObject("Scripting.Dictionary")
+    unmatchedMasterNames.CompareMode = vbTextCompare
+
+    Set unmatchedNewNames = CreateObject("Scripting.Dictionary")
+    unmatchedNewNames.CompareMode = vbTextCompare
+
+    Set deleteRows = New Collection
+    Set addRows = New Collection
+
+    oldCalculation = Application.Calculation
+    oldScreenUpdating = Application.ScreenUpdating
+    oldEnableEvents = Application.EnableEvents
+    oldDisplayAlerts = Application.DisplayAlerts
+
+    Application.Calculation = xlCalculationManual
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    Application.StatusBar = "Creating synchronization backup..."
+
+    backupName = TS_CreateBackup(wb, wsMaster)
+
+    '========================================================
+    ' STAGE 1: BUILD EXACT MASTERLIST KEY INDEX
+    '========================================================
+
+    Application.StatusBar = "Indexing MasterList person-contract records..."
+
+    For masterRow = 2 To lastMasterRow
+
+        nameKey = TS_BuildNameKey(wsMaster.Cells(masterRow, M_LAST).Value2, wsMaster.Cells(masterRow, M_FIRST).Value2)
+
+        exactKey = TS_BuildExactKey(wsMaster.Cells(masterRow, M_LAST).Value2, wsMaster.Cells(masterRow, M_FIRST).Value2, wsMaster.Cells(masterRow, M_CONTRACT).Value2)
+
+        If Len(nameKey) = 0 Or Len(exactKey) = 0 Then
+
+            invalidMasterRows = invalidMasterRows + 1
+
+        Else
+
+            TS_AddRowToDictionary exactMasterRows, exactKey, masterRow
+
+        End If
+
+    Next masterRow
+
+    '========================================================
+    ' STAGE 1: EXACT NAME + CONTRACT MATCHING
+    '========================================================
+
+    Application.StatusBar = "Matching exact person-contract records..."
+
+    For newRow = 2 To lastNewRow
+
+        nameKey = TS_BuildNameKey(wsNew.Cells(newRow, N_LAST).Value2, wsNew.Cells(newRow, N_FIRST).Value2)
+
+        exactKey = TS_BuildExactKey(wsNew.Cells(newRow, N_LAST).Value2, wsNew.Cells(newRow, N_FIRST).Value2, wsNew.Cells(newRow, N_CONTRACT).Value2)
+
+        If Len(nameKey) = 0 Or Len(exactKey) = 0 Then
+
+            invalidNewRows = invalidNewRows + 1
+
+        Else
+
+            validNewRows = validNewRows + 1
+
+            If exactMasterRows.Exists(exactKey) Then
+
+                Set rowCollection = exactMasterRows(exactKey)
+
+                If exactPointers.Exists(exactKey) Then
+                    pointerNumber = CLng(exactPointers(exactKey)) + 1
+                Else
+                    pointerNumber = 1
+                End If
+
+                If pointerNumber <= rowCollection.Count Then
+
+                    masterRow = CLng(rowCollection(pointerNumber))
+
+                    masterMatched(masterRow) = True
+                    newMatched(newRow) = True
+
+                    exactPointers(exactKey) = pointerNumber
+
+                    TS_UpdateMatchedFields wsMaster, masterRow, wsNew, newRow
+
+                    exactMatchCount = exactMatchCount + 1
+
+                End If
+
+            End If
+
+        End If
+
+        If newRow Mod 250 = 0 Then
+            Application.StatusBar = "Exact matching: " & Format$(newRow / lastNewRow, "0%")
+            DoEvents
+        End If
+
+    Next newRow
+
+    '========================================================
+    ' BUILD UNMATCHED NAME GROUPS
+    '========================================================
+
+    Application.StatusBar = "Analyzing unmatched names..."
+
+    For masterRow = 2 To lastMasterRow
+
+        If Not masterMatched(masterRow) Then
+
+            nameKey = TS_BuildNameKey(wsMaster.Cells(masterRow, M_LAST).Value2, wsMaster.Cells(masterRow, M_FIRST).Value2)
+
+            If Len(nameKey) > 0 Then
+                TS_AddRowToDictionary unmatchedMasterNames, nameKey, masterRow
+            End If
+
+        End If
+
+    Next masterRow
+
+    For newRow = 2 To lastNewRow
+
+        If Not newMatched(newRow) Then
+
+            nameKey = TS_BuildNameKey(wsNew.Cells(newRow, N_LAST).Value2, wsNew.Cells(newRow, N_FIRST).Value2)
+
+            If Len(nameKey) > 0 Then
+                TS_AddRowToDictionary unmatchedNewNames, nameKey, newRow
+            End If
+
+        End If
+
+    Next newRow
+
+'========================================================
+' STAGE 2: PAIR REMAINING SAME-NAME RECORDS
+'
+' Exact person-contract matches have already been removed.
+' Remaining records sharing the same name are paired in
+' worksheet order and treated as contract updates.
+'
+' Any excess NewSheet rows remain available for addition.
+' Any excess MasterList rows remain available for deletion.
+'========================================================
+
+Application.StatusBar = "Pairing remaining same-name records..."
+
+For Each key In unmatchedNewNames.Keys
+
+    If unmatchedMasterNames.Exists(CStr(key)) Then
+
+        Set newNameRows = unmatchedNewNames(CStr(key))
+        Set masterNameRows = unmatchedMasterNames(CStr(key))
+
+        Dim pairCount As Long
+        Dim pairIndex As Long
+
+        If newNameRows.Count < masterNameRows.Count Then
+            pairCount = newNameRows.Count
+        Else
+            pairCount = masterNameRows.Count
+        End If
+
+        For pairIndex = 1 To pairCount
+
+            newRow = CLng(newNameRows(pairIndex))
+            masterRow = CLng(masterNameRows(pairIndex))
+
+            TS_UpdateMatchedFields wsMaster, masterRow, wsNew, newRow
+
+            masterMatched(masterRow) = True
+            newMatched(newRow) = True
+
+            contractUpdateCount = contractUpdateCount + 1
+
+        Next pairIndex
+
+    End If
+
+Next key
+
+'========================================================
+' STAGE 3: IDENTIFY NEW RECORDS
+'========================================================
+
+Application.StatusBar = "Identifying new records..."
+
+For newRow = 2 To lastNewRow
+
+    If Not newMatched(newRow) Then
+
+        nameKey = TS_BuildNameKey( _
+            wsNew.Cells(newRow, N_LAST).Value2, _
+            wsNew.Cells(newRow, N_FIRST).Value2)
+
+        exactKey = TS_BuildExactKey( _
+            wsNew.Cells(newRow, N_LAST).Value2, _
+            wsNew.Cells(newRow, N_FIRST).Value2, _
+            wsNew.Cells(newRow, N_CONTRACT).Value2)
+
+        If Len(nameKey) > 0 And Len(exactKey) > 0 Then
+            addRows.Add newRow
+        End If
+
+    End If
+
+Next newRow
+
+'========================================================
+' STAGE 4: IDENTIFY EXPIRED RECORDS
+'========================================================
+
+Application.StatusBar = "Identifying expired records..."
+
+For masterRow = 2 To lastMasterRow
+
+    If Not masterMatched(masterRow) Then
+
+        nameKey = TS_BuildNameKey( _
+            wsMaster.Cells(masterRow, M_LAST).Value2, _
+            wsMaster.Cells(masterRow, M_FIRST).Value2)
+
+        exactKey = TS_BuildExactKey( _
+            wsMaster.Cells(masterRow, M_LAST).Value2, _
+            wsMaster.Cells(masterRow, M_FIRST).Value2, _
+            wsMaster.Cells(masterRow, M_CONTRACT).Value2)
+
+        If Len(nameKey) > 0 And Len(exactKey) > 0 Then
+            deleteRows.Add masterRow
+        End If
+
+    End If
+
+Next masterRow
+
+    '========================================================
+    ' DELETE EXPIRED RECORDS FROM BOTTOM TO TOP
+    '========================================================
+
+    Application.StatusBar = "Deleting expired records..."
+
+    For deleteIndex = deleteRows.Count To 1 Step -1
+
+        masterRow = CLng(deleteRows(deleteIndex))
+
+        TS_DeleteMasterRow wsMaster, masterTable, masterRow
+
+        deletedCount = deletedCount + 1
+
+    Next deleteIndex
+
+    '========================================================
+    ' ADD NEW RECORDS
+    '========================================================
+
+    Application.StatusBar = "Adding new records..."
+
+    For deleteIndex = 1 To addRows.Count
+
+        newRow = CLng(addRows(deleteIndex))
+
+        TS_AddMasterRecord wsMaster, masterTable, wsNew, newRow
+
+        addedCount = addedCount + 1
+
+    Next deleteIndex
+
+    '========================================================
+    ' FINAL COUNTS
+    '========================================================
+
+    finalMasterCount = masterTable.ListRows.Count
+    newSheetCount = lastNewRow - 1
+
+    If validNewRows > 0 Then
+        matchRate = (exactMatchCount + contractUpdateCount) / validNewRows
+    Else
+        matchRate = 0
+    End If
+
+    Application.StatusBar = False
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.EnableEvents = oldEnableEvents
+    Application.DisplayAlerts = oldDisplayAlerts
+
+    summaryText = "MasterList synchronization completed."
+    summaryText = summaryText & vbCrLf & vbCrLf
+    summaryText = summaryText & "Exact person-contract matches: " & Format$(exactMatchCount, "#,##0") & vbCrLf
+    summaryText = summaryText & "Contract updates: " & Format$(contractUpdateCount, "#,##0") & vbCrLf
+    summaryText = summaryText & "Records added: " & Format$(addedCount, "#,##0") & vbCrLf
+    summaryText = summaryText & "Records deleted: " & Format$(deletedCount, "#,##0") & vbCrLf
+    summaryText = summaryText & "Match rate before additions: " & Format$(matchRate, "0.0%") & vbCrLf
+    summaryText = summaryText & vbCrLf
+    summaryText = summaryText & "NewSheet records: " & Format$(newSheetCount, "#,##0") & vbCrLf
+    summaryText = summaryText & "Final MasterList records: " & Format$(finalMasterCount, "#,##0") & vbCrLf
+    summaryText = summaryText & "Count difference: " & Format$(finalMasterCount - newSheetCount, "+#,##0;-#,##0;0") & vbCrLf
+    summaryText = summaryText & vbCrLf
+    summaryText = summaryText & "Invalid NewSheet rows: " & Format$(invalidNewRows, "#,##0") & vbCrLf
+    summaryText = summaryText & "Invalid MasterList rows retained: " & Format$(invalidMasterRows, "#,##0") & vbCrLf
+    summaryText = summaryText & vbCrLf
+    summaryText = summaryText & "Backup worksheet: " & backupName
+
+    MsgBox summaryText, vbInformation, "Synchronization complete"
+
+    Exit Sub
+
+SyncError:
+
+    Application.StatusBar = False
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.EnableEvents = oldEnableEvents
+    Application.DisplayAlerts = oldDisplayAlerts
+
+    MsgBox "Synchronization failed." & vbCrLf & vbCrLf & "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & "Backup worksheet: " & backupName, vbCritical, "Synchronization error"
+
+End Sub
+
+Private Sub TS_UpdateMatchedFields(ByVal wsMaster As Worksheet, ByVal masterRow As Long, ByVal wsNew As Worksheet, ByVal newRow As Long)
+
+    Dim lastName As String
+    Dim firstName As String
+    Dim contractNumber As String
+
+    lastName = Trim$(CStr(wsNew.Cells(newRow, N_LAST).Value2))
+    firstName = Trim$(CStr(wsNew.Cells(newRow, N_FIRST).Value2))
+    contractNumber = Trim$(CStr(wsNew.Cells(newRow, N_CONTRACT).Value2))
+
+    wsMaster.Cells(masterRow, M_COMPANY).Value = wsNew.Cells(newRow, N_COMPANY).Value2
+    wsMaster.Cells(masterRow, M_LAST).Value = lastName
+    wsMaster.Cells(masterRow, M_FIRST).Value = firstName
+    wsMaster.Cells(masterRow, M_CONCAT).Value = TS_BuildExactKey(lastName, firstName, contractNumber)
+    wsMaster.Cells(masterRow, M_AFFILIATION).Value = wsNew.Cells(newRow, N_GROUP).Value2
+    wsMaster.Cells(masterRow, M_CONTRACT).Value = contractNumber
+
+End Sub
+
+Private Sub TS_AddMasterRecord(ByVal wsMaster As Worksheet, ByVal masterTable As ListObject, ByVal wsNew As Worksheet, ByVal newRow As Long)
+
+    Dim addedRow As ListRow
+    Dim targetRow As Long
+
+    Dim lastName As String
+    Dim firstName As String
+    Dim contractNumber As String
+
+    Set addedRow = masterTable.ListRows.Add
+    targetRow = addedRow.Range.Row
+
+    addedRow.Range.ClearContents
+
+    lastName = Trim$(CStr(wsNew.Cells(newRow, N_LAST).Value2))
+    firstName = Trim$(CStr(wsNew.Cells(newRow, N_FIRST).Value2))
+    contractNumber = Trim$(CStr(wsNew.Cells(newRow, N_CONTRACT).Value2))
+
+    wsMaster.Cells(targetRow, M_COMPANY).Value = wsNew.Cells(newRow, N_COMPANY).Value2
+    wsMaster.Cells(targetRow, M_LAST).Value = lastName
+    wsMaster.Cells(targetRow, M_FIRST).Value = firstName
+    wsMaster.Cells(targetRow, M_CONCAT).Value = TS_BuildExactKey(lastName, firstName, contractNumber)
+    wsMaster.Cells(targetRow, M_AFFILIATION).Value = wsNew.Cells(newRow, N_GROUP).Value2
+    wsMaster.Cells(targetRow, M_CONTRACT).Value = contractNumber
+
+    If masterTable.ListColumns.Count >= M_HELPER Then
+        wsMaster.Cells(targetRow, M_HELPER).Value = False
+    End If
+
+End Sub
+
+Private Sub TS_DeleteMasterRow(ByVal wsMaster As Worksheet, ByVal masterTable As ListObject, ByVal worksheetRow As Long)
+
+    Dim firstTableRow As Long
+    Dim lastTableRow As Long
+    Dim listRowNumber As Long
+
+    If masterTable.DataBodyRange Is Nothing Then
+        wsMaster.rows(worksheetRow).Delete
+        Exit Sub
+    End If
+
+    firstTableRow = masterTable.DataBodyRange.Row
+    lastTableRow = firstTableRow + masterTable.DataBodyRange.rows.Count - 1
+
+    If worksheetRow >= firstTableRow And worksheetRow <= lastTableRow Then
+
+        listRowNumber = worksheetRow - firstTableRow + 1
+        masterTable.ListRows(listRowNumber).Delete
+
+    Else
+
+        wsMaster.rows(worksheetRow).Delete
+
+    End If
+
+End Sub
+
+Private Sub TS_AddRowToDictionary(ByVal targetDictionary As Object, ByVal dictionaryKey As String, ByVal rowNumber As Long)
+
+    Dim rows As Collection
+
+    If targetDictionary.Exists(dictionaryKey) Then
+
+        Set rows = targetDictionary(dictionaryKey)
+
+    Else
+
+        Set rows = New Collection
+        targetDictionary.Add dictionaryKey, rows
+
+    End If
+
+    rows.Add rowNumber
+
+End Sub
+
+Private Function TS_BuildNameKey(ByVal lastName As Variant, ByVal firstName As Variant) As String
+
+    Dim normalizedLast As String
+    Dim normalizedFirst As String
+
+    normalizedLast = TS_Normalize(lastName)
+    normalizedFirst = TS_Normalize(firstName)
+
+    If Len(normalizedLast) = 0 Or Len(normalizedFirst) = 0 Then
+        Exit Function
+    End If
+
+    TS_BuildNameKey = normalizedLast & "|" & normalizedFirst
+
+End Function
+
+Private Function TS_BuildExactKey(ByVal lastName As Variant, ByVal firstName As Variant, ByVal contractNumber As Variant) As String
+
+    Dim nameKey As String
+    Dim contractKey As String
+
+    nameKey = TS_BuildNameKey(lastName, firstName)
+    contractKey = TS_Normalize(contractNumber)
+
+    If Len(nameKey) = 0 Or Len(contractKey) = 0 Then
+        Exit Function
+    End If
+
+    TS_BuildExactKey = Replace$(nameKey, "|", vbNullString) & contractKey
+
+End Function
+
+Private Function TS_Normalize(ByVal sourceValue As Variant) As String
+
+    Dim sourceText As String
+    Dim resultText As String
+    Dim currentCharacter As String
+    Dim characterCode As Long
+    Dim characterNumber As Long
+
+    If IsError(sourceValue) Then
+        Exit Function
+    End If
+
+    If IsNull(sourceValue) Then
+        Exit Function
+    End If
+
+    If IsEmpty(sourceValue) Then
+        Exit Function
+    End If
+
+    sourceText = UCase$(Trim$(CStr(sourceValue)))
+
+    For characterNumber = 1 To Len(sourceText)
+
+        currentCharacter = Mid$(sourceText, characterNumber, 1)
+        characterCode = AscW(currentCharacter)
+
+        If characterCode >= 48 And characterCode <= 57 Then
+            resultText = resultText & currentCharacter
+        ElseIf characterCode >= 65 And characterCode <= 90 Then
+            resultText = resultText & currentCharacter
+        End If
+
+    Next characterNumber
+
+    TS_Normalize = resultText
+
+End Function
+
+Private Function TS_GetMasterTable(ByVal wsMaster As Worksheet) As ListObject
+
+    On Error Resume Next
+    Set TS_GetMasterTable = wsMaster.ListObjects(SYNC_MASTER_TABLE)
+    On Error GoTo 0
+
+    If TS_GetMasterTable Is Nothing Then
+
+        If wsMaster.ListObjects.Count > 0 Then
+            Set TS_GetMasterTable = wsMaster.ListObjects(1)
+        End If
+
+    End If
+
+End Function
+
+Private Function TS_CreateBackup( _
+    ByVal wb As Workbook, _
+    ByVal wsMaster As Worksheet) As String
+
+    Dim backupName As String
+    Dim suffix As Long
+
+    backupName = Left$( _
+        "EnrichBackup_" & _
+        Format$(Now, "yyyymmdd_hhnnss"), _
+        31)
+
+    Do While TS_SheetExists(backupName, wb)
+
+        suffix = suffix + 1
+
+        backupName = Left$( _
+            "EnrichBackup_" & _
+            Format$(Now, "yyyymmdd_hhnnss") & _
+            "_" & CStr(suffix), _
+            31)
+
+    Loop
+
+    wsMaster.Copy After:=wb.Worksheets(wb.Worksheets.Count)
+
+    wb.Worksheets( _
+        wb.Worksheets.Count).Name = backupName
+
+    TS_CreateBackup = backupName
+
+
+End Function
+
+Private Function TS_SheetExists(ByVal sheetName As String, ByVal wb As Workbook) As Boolean
+
+    Dim ws As Worksheet
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    On Error GoTo 0
+
+    TS_SheetExists = Not ws Is Nothing
+
+End Function
+
+Private Function TS_HeadersValid(ByVal wsMaster As Worksheet, ByVal wsNew As Worksheet) As Boolean
+
+    If StrComp(Trim$(CStr(wsMaster.Cells(1, M_COMPANY).Value2)), "Company Name", vbTextCompare) <> 0 Then
+        MsgBox "MasterList column A must be Company Name.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsMaster.Cells(1, M_LAST).Value2)), "Last", vbTextCompare) <> 0 Then
+        MsgBox "MasterList column B must be Last.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsMaster.Cells(1, M_FIRST).Value2)), "First", vbTextCompare) <> 0 Then
+        MsgBox "MasterList column C must be First.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsMaster.Cells(1, M_CONCAT).Value2)), "Concat", vbTextCompare) <> 0 Then
+        MsgBox "MasterList column D must be Concat.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsMaster.Cells(1, M_AFFILIATION).Value2)), "Affiliation", vbTextCompare) <> 0 Then
+        MsgBox "MasterList column G must be Affiliation.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsMaster.Cells(1, M_CONTRACT).Value2)), "Contract", vbTextCompare) <> 0 Then
+        MsgBox "MasterList column H must be Contract.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsNew.Cells(1, N_LAST).Value2)), "Last Name", vbTextCompare) <> 0 Then
+        MsgBox "NewSheet column B must be Last Name.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsNew.Cells(1, N_FIRST).Value2)), "First Name", vbTextCompare) <> 0 Then
+        MsgBox "NewSheet column C must be First Name.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsNew.Cells(1, N_GROUP).Value2)), "Group", vbTextCompare) <> 0 Then
+        MsgBox "NewSheet column D must be Group.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsNew.Cells(1, N_CONTRACT).Value2)), "Contract Number", vbTextCompare) <> 0 Then
+        MsgBox "NewSheet column E must be Contract Number.", vbCritical
+        Exit Function
+    End If
+
+    If StrComp(Trim$(CStr(wsNew.Cells(1, N_COMPANY).Value2)), "Company Name", vbTextCompare) <> 0 Then
+        MsgBox "NewSheet column F must be Company Name.", vbCritical
+        Exit Function
+    End If
+
+    TS_HeadersValid = True
+
+End Function
+

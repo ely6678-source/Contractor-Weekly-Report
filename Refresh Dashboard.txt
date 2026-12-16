@@ -1,0 +1,24 @@
+Public Sub RefreshDashboard()
+
+    Dim pt As PivotTable
+    Dim ws As Worksheet
+
+    Application.ScreenUpdating = False
+
+    For Each ws In ThisWorkbook.Worksheets
+
+        For Each pt In ws.PivotTables
+
+            pt.RefreshTable
+
+        Next pt
+
+    Next ws
+
+    ThisWorkbook.RefreshAll
+
+    Application.ScreenUpdating = True
+
+    MsgBox "Dashboard refreshed successfully.", vbInformation
+
+End Sub

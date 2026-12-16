@@ -1,0 +1,715 @@
+Option Explicit
+
+Private Const MASTER_SHEET As String = "MasterList"
+Private Const KEY_SHEET As String = "ContractDataKey"
+Private Const KEY_TABLE As String = "ContractDataKey"
+
+Private Const CDI_SSA_EXCEPTION As String = "28321320C00060007"
+
+'MasterList columns
+Private Const M_COMPANY As Long = 1
+Private Const M_DC As Long = 5
+Private Const M_SOURCE As Long = 6
+Private Const M_CONTRACT As Long = 8
+Private Const M_PRICING As Long = 9
+Private Const M_FY25_DATA As Long = 10
+Private Const M_FY25_SPEND As Long = 11
+Private Const M_FY26_DATA As Long = 12
+Private Const M_FY26_SPEND As Long = 13
+Private Const M_FY27_DATA As Long = 14
+Private Const M_FY27_SPEND As Long = 15
+Private Const M_DESCRIPTION As Long = 16
+Private Const M_HELPER As Long = 17
+
+'ContractDataKey columns
+Private Const K_CONTRACT As Long = 1
+Private Const K_CHIEF As Long = 2
+Private Const K_DESCRIPTION As Long = 3
+Private Const K_VENDOR As Long = 4
+Private Const K_FY25 As Long = 5
+Private Const K_FY26 As Long = 6
+Private Const K_FY27 As Long = 7
+
+Public Sub EnrichEntireMasterList()
+
+    Dim wb As Workbook
+    Dim wsMaster As Worksheet
+    Dim wsKey As Worksheet
+    Dim keyTable As ListObject
+
+    Dim contractDictionary As Object
+    Dim duplicateDictionary As Object
+    Dim spendSeen As Object
+
+    Dim keyData As Variant
+    Dim contractRecord As Variant
+
+    Dim lastMasterRow As Long
+    Dim keyRow As Long
+    Dim masterRow As Long
+
+    Dim rawContract As String
+    Dim contractKey As String
+    Dim classification As String
+    Dim backupName As String
+
+    Dim matchedRows As Long
+    Dim uniqueSSAContracts As Long
+    Dim uniqueSpendRows As Long
+    Dim sdeRows As Long
+    Dim cdiRows As Long
+    Dim fpiRows As Long
+    Dim stateRows As Long
+    Dim childcareRows As Long
+    Dim hhsRows As Long
+    Dim otherAgencyRows As Long
+    Dim blankContractRows As Long
+    Dim duplicateKeyRows As Long
+    Dim duplicateAffectedRows As Long
+    Dim emptyVendorRows As Long
+
+    Dim oldCalculation As XlCalculation
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim oldDisplayAlerts As Boolean
+
+    On Error GoTo HandleError
+
+    Set wb = ThisWorkbook
+
+    If Not EnrichSheetExists(MASTER_SHEET, wb) Then
+        MsgBox "Worksheet '" & MASTER_SHEET & "' was not found.", vbCritical
+        Exit Sub
+    End If
+
+    If Not EnrichSheetExists(KEY_SHEET, wb) Then
+        MsgBox "Worksheet '" & KEY_SHEET & "' was not found.", vbCritical
+        Exit Sub
+    End If
+
+    Set wsMaster = wb.Worksheets(MASTER_SHEET)
+    Set wsKey = wb.Worksheets(KEY_SHEET)
+
+    If Not ValidateEnrichmentHeaders(wsMaster) Then
+        Exit Sub
+    End If
+
+    oldCalculation = Application.Calculation
+    oldScreenUpdating = Application.ScreenUpdating
+    oldEnableEvents = Application.EnableEvents
+    oldDisplayAlerts = Application.DisplayAlerts
+
+    Application.Calculation = xlCalculationManual
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    Application.StatusBar = "Refreshing ContractDataKey..."
+
+    ThisWorkbook.RefreshAll
+
+    On Error Resume Next
+    Application.CalculateUntilAsyncQueriesDone
+    On Error GoTo HandleError
+
+    Set keyTable = GetContractKeyTable(wsKey)
+
+    If keyTable Is Nothing Then
+        MsgBox "No query-output table was found on '" & KEY_SHEET & "'.", vbCritical
+        GoTo SafeExit
+    End If
+
+    If keyTable.DataBodyRange Is Nothing Then
+        MsgBox "The ContractDataKey query returned no records.", vbCritical
+        GoTo SafeExit
+    End If
+
+    If keyTable.ListColumns.Count < 7 Then
+        MsgBox "ContractDataKey must contain at least seven columns.", vbCritical
+        GoTo SafeExit
+    End If
+
+    backupName = CreateContractEnrichmentBackup(wb, wsMaster)
+
+    Set contractDictionary = CreateObject("Scripting.Dictionary")
+    contractDictionary.CompareMode = vbTextCompare
+
+    Set duplicateDictionary = CreateObject("Scripting.Dictionary")
+    duplicateDictionary.CompareMode = vbTextCompare
+
+    Set spendSeen = CreateObject("Scripting.Dictionary")
+    spendSeen.CompareMode = vbTextCompare
+
+    Application.StatusBar = "Building the contract lookup..."
+
+    keyData = keyTable.DataBodyRange.Value2
+
+    For keyRow = 1 To UBound(keyData, 1)
+
+        rawContract = EnrichSafeText(keyData(keyRow, K_CONTRACT))
+        contractKey = NormalizeContractNumber(rawContract)
+
+        If Len(contractKey) > 0 Then
+
+            contractRecord = BuildContractRecord(keyData, keyRow)
+
+            If contractDictionary.Exists(contractKey) Then
+
+                If Not duplicateDictionary.Exists(contractKey) Then
+                    duplicateDictionary.Add contractKey, True
+                End If
+
+                duplicateKeyRows = duplicateKeyRows + 1
+
+            Else
+
+                contractDictionary.Add contractKey, contractRecord
+
+            End If
+
+        End If
+
+    Next keyRow
+
+    lastMasterRow = wsMaster.Cells(wsMaster.rows.Count, M_CONTRACT).End(xlUp).Row
+
+    ClearPriorSpendAllocation wsMaster, lastMasterRow
+
+    Application.StatusBar = "Enriching all MasterList records..."
+
+    For masterRow = 2 To lastMasterRow
+
+        rawContract = EnrichSafeText(wsMaster.Cells(masterRow, M_CONTRACT).Value2)
+        contractKey = NormalizeContractNumber(rawContract)
+
+        If Len(contractKey) = 0 Then
+
+            ApplyBlankContract wsMaster, masterRow
+            blankContractRows = blankContractRows + 1
+
+        Else
+
+            classification = ClassifyContract(contractKey)
+
+            Select Case classification
+
+                Case "SDE"
+
+                    ApplySpecialContract wsMaster, masterRow, "SDE", "STATE AGREEMENT", "STATE DISABILITY EXAMINER", "STATE DISABILITY EXAMINER"
+                    sdeRows = sdeRows + 1
+
+                Case "CDI"
+
+                    ApplyCDIContract wsMaster, masterRow
+                    cdiRows = cdiRows + 1
+
+                Case "FPI"
+
+                    ApplySpecialContract wsMaster, masterRow, "OPS", "INTERAGENCY AGREEMENT", "FEDERAL PRISON INDUSTRIES", "FEDERAL PRISON INDUSTRIES"
+                    fpiRows = fpiRows + 1
+
+                Case "STATE"
+
+                    ApplySpecialContract wsMaster, masterRow, "OPS", "INTERAGENCY AGREEMENT", "DEPARTMENT OF STATE SUPPORT", "DEPARTMENT OF STATE FSN SUPPORT"
+                    stateRows = stateRows + 1
+
+                Case "CHILDCARE"
+
+                    ApplySpecialContract wsMaster, masterRow, "FM", "INTERAGENCY AGREEMENT", "GSA CHILDCARE SERVICES", "GSA CHILDCARE CENTER"
+                    childcareRows = childcareRows + 1
+
+                Case "HHS"
+
+                    ApplySpecialContract wsMaster, masterRow, "HC", "INTERAGENCY AGREEMENT", "HHS/CMS SUPPORT", "HHS/CMS INTERAGENCY AGREEMENT"
+                    hhsRows = hhsRows + 1
+
+                Case Else
+
+                    If duplicateDictionary.Exists(contractKey) Then
+
+                        ApplyDuplicateKeyException wsMaster, masterRow
+                        duplicateAffectedRows = duplicateAffectedRows + 1
+
+                    ElseIf contractDictionary.Exists(contractKey) Then
+
+                        contractRecord = contractDictionary(contractKey)
+
+                        ApplyMatchedContractData wsMaster, masterRow, contractRecord
+
+                        matchedRows = matchedRows + 1
+
+                        If Len(EnrichSafeText(contractRecord(0))) = 0 Then
+                            emptyVendorRows = emptyVendorRows + 1
+                        End If
+
+                    Else
+
+                        ApplySpecialContract wsMaster, masterRow, "OTHER AGENCY", "OTHER AGENCY", "OTHER AGENCY FUNDED", "NON-SSA CONTRACT"
+                        otherAgencyRows = otherAgencyRows + 1
+
+                    End If
+
+            End Select
+
+            If Not spendSeen.Exists(contractKey) Then
+
+                spendSeen.Add contractKey, True
+                PopulateUniqueContractSpend wsMaster, masterRow
+                uniqueSpendRows = uniqueSpendRows + 1
+
+                If classification = "LOOKUP" Then
+                    If contractDictionary.Exists(contractKey) Then
+                        If Not duplicateDictionary.Exists(contractKey) Then
+                            uniqueSSAContracts = uniqueSSAContracts + 1
+                        End If
+                    End If
+                End If
+
+            Else
+
+                ClearUniqueContractSpend wsMaster, masterRow
+
+            End If
+
+        End If
+
+        If masterRow Mod 250 = 0 Then
+            Application.StatusBar = "Enriching MasterList row " & Format$(masterRow, "#,##0")
+        End If
+
+    Next masterRow
+
+    FormatContractSpendColumns wsMaster, lastMasterRow
+
+SafeExit:
+
+    Application.StatusBar = False
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.EnableEvents = oldEnableEvents
+    Application.DisplayAlerts = oldDisplayAlerts
+
+    If Len(backupName) > 0 Then
+
+        MsgBox EnrichmentSummary(matchedRows, uniqueSSAContracts, uniqueSpendRows, sdeRows, cdiRows, fpiRows, stateRows, childcareRows, hhsRows, otherAgencyRows, blankContractRows, duplicateKeyRows, duplicateAffectedRows, emptyVendorRows, backupName), vbInformation, "Enrichment Complete"
+
+    End If
+
+    Exit Sub
+
+HandleError:
+
+    Application.StatusBar = False
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.EnableEvents = oldEnableEvents
+    Application.DisplayAlerts = oldDisplayAlerts
+
+    MsgBox "Contract enrichment stopped." & vbCrLf & vbCrLf & "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & "Backup: " & backupName, vbCritical, "Enrichment Error"
+
+End Sub
+
+Private Function BuildContractRecord(ByVal keyData As Variant, ByVal keyRow As Long) As Variant
+
+    Dim resultRecord As Variant
+
+    resultRecord = Array(EnrichSafeText(keyData(keyRow, K_VENDOR)), EnrichSafeText(keyData(keyRow, K_CHIEF)), EnrichSafeText(keyData(keyRow, K_DESCRIPTION)), EnrichSafeAmount(keyData(keyRow, K_FY25)), EnrichSafeAmount(keyData(keyRow, K_FY26)), EnrichSafeAmount(keyData(keyRow, K_FY27)))
+
+    BuildContractRecord = resultRecord
+
+End Function
+
+Private Function ClassifyContract(ByVal contractKey As String) As String
+
+    If contractKey = CDI_SSA_EXCEPTION Then
+        ClassifyContract = "LOOKUP"
+        Exit Function
+    End If
+
+    If Left$(contractKey, 3) = "SPS" Then
+        ClassifyContract = "SDE"
+        Exit Function
+    End If
+
+    If Left$(contractKey, 3) = "CDI" Then
+        ClassifyContract = "CDI"
+        Exit Function
+    End If
+
+    If Left$(contractKey, 3) = "FPI" Then
+        ClassifyContract = "FPI"
+        Exit Function
+    End If
+
+    If Left$(contractKey, 20) = "FSNDEPARTMENTOFSTATE" Then
+        ClassifyContract = "STATE"
+        Exit Function
+    End If
+
+    If Left$(contractKey, 9) = "CHILDCARE" Then
+        ClassifyContract = "CHILDCARE"
+        Exit Function
+    End If
+
+    If Left$(contractKey, 4) = "HHSN" Then
+        ClassifyContract = "HHS"
+        Exit Function
+    End If
+
+    ClassifyContract = "LOOKUP"
+
+End Function
+
+Private Sub ApplyMatchedContractData(ByVal ws As Worksheet, ByVal rowNumber As Long, ByVal contractRecord As Variant)
+
+    Dim officialVendor As String
+
+    officialVendor = EnrichSafeText(contractRecord(0))
+
+    'ContractDataKey is authoritative for the vendor name.
+    If Len(officialVendor) > 0 Then
+        ws.Cells(rowNumber, M_COMPANY).Value = officialVendor
+    Else
+        ws.Cells(rowNumber, M_COMPANY).ClearContents
+    End If
+
+    ws.Cells(rowNumber, M_DC).Value = contractRecord(1)
+    ws.Cells(rowNumber, M_SOURCE).Value = "SSA"
+    ws.Cells(rowNumber, M_DESCRIPTION).Value = contractRecord(2)
+
+    ws.Cells(rowNumber, M_FY25_DATA).Value = contractRecord(3)
+    ws.Cells(rowNumber, M_FY26_DATA).Value = contractRecord(4)
+    ws.Cells(rowNumber, M_FY27_DATA).Value = contractRecord(5)
+
+    'Column I is preserved for matched SSA contracts.
+    'ContractDataKey does not contain Pricing Structure.
+
+End Sub
+
+Private Sub ApplyCDIContract(ByVal ws As Worksheet, ByVal rowNumber As Long)
+
+    ws.Cells(rowNumber, M_COMPANY).Value = "CDI-LEA-MOU"
+    ws.Cells(rowNumber, M_DC).Value = "CDI"
+    ws.Cells(rowNumber, M_SOURCE).Value = "INTERAGENCY AGREEMENT"
+    ws.Cells(rowNumber, M_PRICING).Value = "CDI LAW ENFORCEMENT SUPPORT"
+    ws.Cells(rowNumber, M_DESCRIPTION).Value = "COOPERATIVE DISABILITY INVESTIGATION"
+
+    ws.Cells(rowNumber, M_FY25_DATA).Value = 0
+    ws.Cells(rowNumber, M_FY26_DATA).Value = 0
+    ws.Cells(rowNumber, M_FY27_DATA).Value = 0
+
+End Sub
+
+Private Sub ApplySpecialContract(ByVal ws As Worksheet, ByVal rowNumber As Long, ByVal dcValue As String, ByVal sourceValue As String, ByVal pricingValue As String, ByVal descriptionValue As String)
+
+    'Company Name is intentionally preserved for non-CDI
+    'special classifications and Other Agency contracts.
+
+    ws.Cells(rowNumber, M_DC).Value = dcValue
+    ws.Cells(rowNumber, M_SOURCE).Value = sourceValue
+    ws.Cells(rowNumber, M_PRICING).Value = pricingValue
+    ws.Cells(rowNumber, M_DESCRIPTION).Value = descriptionValue
+
+    ws.Cells(rowNumber, M_FY25_DATA).Value = 0
+    ws.Cells(rowNumber, M_FY26_DATA).Value = 0
+    ws.Cells(rowNumber, M_FY27_DATA).Value = 0
+
+End Sub
+
+Private Sub PopulateUniqueContractSpend(ByVal ws As Worksheet, ByVal rowNumber As Long)
+
+    ws.Cells(rowNumber, M_FY25_SPEND).Value = ws.Cells(rowNumber, M_FY25_DATA).Value2
+    ws.Cells(rowNumber, M_FY26_SPEND).Value = ws.Cells(rowNumber, M_FY26_DATA).Value2
+    ws.Cells(rowNumber, M_FY27_SPEND).Value = ws.Cells(rowNumber, M_FY27_DATA).Value2
+
+    ws.Cells(rowNumber, M_HELPER).Value = True
+
+End Sub
+
+Private Sub ClearUniqueContractSpend(ByVal ws As Worksheet, ByVal rowNumber As Long)
+
+    ws.Cells(rowNumber, M_FY25_SPEND).ClearContents
+    ws.Cells(rowNumber, M_FY26_SPEND).ClearContents
+    ws.Cells(rowNumber, M_FY27_SPEND).ClearContents
+
+    ws.Cells(rowNumber, M_HELPER).Value = False
+
+End Sub
+
+Private Sub ClearPriorSpendAllocation(ByVal ws As Worksheet, ByVal lastRow As Long)
+
+    If lastRow < 2 Then
+        Exit Sub
+    End If
+
+    ws.Range(ws.Cells(2, M_FY25_SPEND), ws.Cells(lastRow, M_FY25_SPEND)).ClearContents
+    ws.Range(ws.Cells(2, M_FY26_SPEND), ws.Cells(lastRow, M_FY26_SPEND)).ClearContents
+    ws.Range(ws.Cells(2, M_FY27_SPEND), ws.Cells(lastRow, M_FY27_SPEND)).ClearContents
+    ws.Range(ws.Cells(2, M_HELPER), ws.Cells(lastRow, M_HELPER)).Value = False
+
+End Sub
+
+Private Sub ApplyBlankContract(ByVal ws As Worksheet, ByVal rowNumber As Long)
+
+    ws.Cells(rowNumber, M_DC).Value = "REVIEW"
+    ws.Cells(rowNumber, M_SOURCE).Value = "REVIEW"
+    ws.Cells(rowNumber, M_PRICING).Value = "BLANK CONTRACT"
+    ws.Cells(rowNumber, M_DESCRIPTION).Value = "CONTRACT NUMBER REQUIRED"
+
+    ws.Cells(rowNumber, M_FY25_DATA).ClearContents
+    ws.Cells(rowNumber, M_FY26_DATA).ClearContents
+    ws.Cells(rowNumber, M_FY27_DATA).ClearContents
+
+    ClearUniqueContractSpend ws, rowNumber
+
+End Sub
+
+Private Sub ApplyDuplicateKeyException(ByVal ws As Worksheet, ByVal rowNumber As Long)
+
+    ws.Cells(rowNumber, M_SOURCE).Value = "REVIEW"
+    ws.Cells(rowNumber, M_PRICING).Value = "DUPLICATE CONTRACT KEY"
+    ws.Cells(rowNumber, M_DESCRIPTION).Value = "DUPLICATE CONTRACT IN CONTRACT DATA KEY"
+
+    ws.Cells(rowNumber, M_FY25_DATA).ClearContents
+    ws.Cells(rowNumber, M_FY26_DATA).ClearContents
+    ws.Cells(rowNumber, M_FY27_DATA).ClearContents
+
+End Sub
+
+Private Function GetContractKeyTable(ByVal ws As Worksheet) As ListObject
+
+    On Error Resume Next
+    Set GetContractKeyTable = ws.ListObjects(KEY_TABLE)
+    On Error GoTo 0
+
+    If GetContractKeyTable Is Nothing Then
+
+        If ws.ListObjects.Count > 0 Then
+            Set GetContractKeyTable = ws.ListObjects(1)
+        End If
+
+    End If
+
+End Function
+
+Private Function NormalizeContractNumber(ByVal sourceValue As Variant) As String
+
+    Dim sourceText As String
+    Dim resultText As String
+    Dim currentCharacter As String
+    Dim characterCode As Long
+    Dim i As Long
+
+    sourceText = UCase$(Trim$(EnrichSafeText(sourceValue)))
+
+    For i = 1 To Len(sourceText)
+
+        currentCharacter = Mid$(sourceText, i, 1)
+        characterCode = AscW(currentCharacter)
+
+        If characterCode >= 48 And characterCode <= 57 Then
+            resultText = resultText & currentCharacter
+        End If
+
+        If characterCode >= 65 And characterCode <= 90 Then
+            resultText = resultText & currentCharacter
+        End If
+
+    Next i
+
+    NormalizeContractNumber = resultText
+
+End Function
+
+Private Function EnrichSafeText(ByVal sourceValue As Variant) As String
+
+    If IsError(sourceValue) Then
+        Exit Function
+    End If
+
+    If IsNull(sourceValue) Then
+        Exit Function
+    End If
+
+    If IsEmpty(sourceValue) Then
+        Exit Function
+    End If
+
+    EnrichSafeText = Trim$(CStr(sourceValue))
+
+End Function
+
+Private Function EnrichSafeAmount(ByVal sourceValue As Variant) As Double
+
+    Dim textValue As String
+
+    If IsError(sourceValue) Then
+        Exit Function
+    End If
+
+    If IsNull(sourceValue) Then
+        Exit Function
+    End If
+
+    If IsEmpty(sourceValue) Then
+        Exit Function
+    End If
+
+    textValue = Trim$(CStr(sourceValue))
+
+    If Len(textValue) = 0 Then
+        Exit Function
+    End If
+
+    textValue = Replace(textValue, "$", "")
+    textValue = Replace(textValue, ",", "")
+    textValue = Replace(textValue, "(", "-")
+    textValue = Replace(textValue, ")", "")
+
+    If IsNumeric(textValue) Then
+        EnrichSafeAmount = CDbl(textValue)
+    End If
+
+End Function
+
+Private Function EnrichSheetExists(ByVal sheetName As String, ByVal wb As Workbook) As Boolean
+
+    Dim ws As Worksheet
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    On Error GoTo 0
+
+    EnrichSheetExists = Not ws Is Nothing
+
+End Function
+
+Private Function ValidateEnrichmentHeaders(ByVal ws As Worksheet) As Boolean
+
+    If Not EnrichHeaderEquals(ws, M_COMPANY, "Company Name") Then
+        MsgBox "MasterList column A must be 'Company Name'.", vbCritical
+        Exit Function
+    End If
+
+    If Not EnrichHeaderEquals(ws, M_DC, "DC") Then
+        MsgBox "MasterList column E must be 'DC'.", vbCritical
+        Exit Function
+    End If
+
+    If Not SourceHeaderIsValid(ws) Then
+        MsgBox "MasterList column F must be 'SSA or Other'.", vbCritical
+        Exit Function
+    End If
+
+    If Not EnrichHeaderEquals(ws, M_CONTRACT, "Contract") Then
+        MsgBox "MasterList column H must be 'Contract'.", vbCritical
+        Exit Function
+    End If
+
+    If Not EnrichHeaderEquals(ws, M_PRICING, "Pricing Structure") Then
+        MsgBox "MasterList column I must be 'Pricing Structure'.", vbCritical
+        Exit Function
+    End If
+
+    If Not EnrichHeaderEquals(ws, M_DESCRIPTION, "Description") Then
+        MsgBox "MasterList column P must be 'Description'.", vbCritical
+        Exit Function
+    End If
+
+    If Not EnrichHeaderEquals(ws, M_HELPER, "Helper") Then
+        MsgBox "MasterList column Q must be 'Helper'.", vbCritical
+        Exit Function
+    End If
+
+    ValidateEnrichmentHeaders = True
+
+End Function
+
+Private Function SourceHeaderIsValid(ByVal ws As Worksheet) As Boolean
+
+    Dim headerText As String
+
+    headerText = Trim$(CStr(ws.Cells(1, M_SOURCE).Value2))
+
+    If StrComp(headerText, "SSA or Other", vbTextCompare) = 0 Then
+        SourceHeaderIsValid = True
+        Exit Function
+    End If
+
+    If StrComp(headerText, "SSAorOTHER", vbTextCompare) = 0 Then
+        SourceHeaderIsValid = True
+    End If
+
+End Function
+
+Private Function EnrichHeaderEquals(ByVal ws As Worksheet, ByVal columnNumber As Long, ByVal expectedText As String) As Boolean
+
+    Dim actualText As String
+
+    actualText = Trim$(CStr(ws.Cells(1, columnNumber).Value2))
+    EnrichHeaderEquals = StrComp(actualText, expectedText, vbTextCompare) = 0
+
+End Function
+
+Private Function CreateContractEnrichmentBackup(ByVal wb As Workbook, ByVal wsMaster As Worksheet) As String
+
+    Dim backupName As String
+    Dim suffix As Long
+
+    backupName = Left$("EnrichBackup_" & Format$(Now, "yyyymmdd_hhnnss"), 31)
+
+    Do While EnrichSheetExists(backupName, wb)
+
+        suffix = suffix + 1
+        backupName = Left$("EnrichBackup_" & Format$(Now, "yyyymmdd_hhnnss") & "_" & suffix, 31)
+
+    Loop
+
+    wsMaster.Copy After:=wb.Worksheets(wb.Worksheets.Count)
+    wb.Worksheets(wb.Worksheets.Count).Name = backupName
+
+    CreateContractEnrichmentBackup = backupName
+
+End Function
+
+Private Sub FormatContractSpendColumns(ByVal ws As Worksheet, ByVal lastRow As Long)
+
+    Dim moneyFormat As String
+
+    If lastRow < 2 Then
+        Exit Sub
+    End If
+
+    moneyFormat = "$#,##0.00;[Red]($#,##0.00);-"
+
+    ws.Range(ws.Cells(2, M_FY25_DATA), ws.Cells(lastRow, M_FY25_SPEND)).NumberFormat = moneyFormat
+    ws.Range(ws.Cells(2, M_FY26_DATA), ws.Cells(lastRow, M_FY26_SPEND)).NumberFormat = moneyFormat
+    ws.Range(ws.Cells(2, M_FY27_DATA), ws.Cells(lastRow, M_FY27_SPEND)).NumberFormat = moneyFormat
+
+End Sub
+
+Private Function EnrichmentSummary(ByVal matched As Long, ByVal uniqueSSA As Long, ByVal uniqueSpend As Long, ByVal sde As Long, ByVal cdi As Long, ByVal fpi As Long, ByVal stateDept As Long, ByVal childcare As Long, ByVal hhs As Long, ByVal otherAgency As Long, ByVal blanks As Long, ByVal duplicateKeys As Long, ByVal duplicateAffected As Long, ByVal emptyVendors As Long, ByVal backupName As String) As String
+
+    Dim messageText As String
+
+    messageText = "Entire MasterList enrichment completed."
+    messageText = messageText & vbCrLf & vbCrLf
+    messageText = messageText & "SSA personnel rows enriched: " & Format$(matched, "#,##0") & vbCrLf
+    messageText = messageText & "Unique SSA contracts matched: " & Format$(uniqueSSA, "#,##0") & vbCrLf
+    messageText = messageText & "Unique contract spend rows created: " & Format$(uniqueSpend, "#,##0") & vbCrLf
+    messageText = messageText & "State disability examiner rows: " & Format$(sde, "#,##0") & vbCrLf
+    messageText = messageText & "CDI interagency rows: " & Format$(cdi, "#,##0") & vbCrLf
+    messageText = messageText & "Federal Prison Industries rows: " & Format$(fpi, "#,##0") & vbCrLf
+    messageText = messageText & "Department of State rows: " & Format$(stateDept, "#,##0") & vbCrLf
+    messageText = messageText & "GSA childcare rows: " & Format$(childcare, "#,##0") & vbCrLf
+    messageText = messageText & "HHS/CMS rows: " & Format$(hhs, "#,##0") & vbCrLf
+    messageText = messageText & "Other Agency rows: " & Format$(otherAgency, "#,##0") & vbCrLf
+    messageText = messageText & "Blank contract rows: " & Format$(blanks, "#,##0") & vbCrLf
+    messageText = messageText & "Duplicate key occurrences: " & Format$(duplicateKeys, "#,##0") & vbCrLf
+    messageText = messageText & "Rows affected by duplicate keys: " & Format$(duplicateAffected, "#,##0") & vbCrLf
+    messageText = messageText & "Matched rows with blank query vendor: " & Format$(emptyVendors, "#,##0") & vbCrLf
+    messageText = messageText & vbCrLf
+    messageText = messageText & "Backup worksheet: " & backupName
+
+    EnrichmentSummary = messageText
+
+End Function

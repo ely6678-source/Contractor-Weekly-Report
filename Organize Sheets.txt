@@ -1,0 +1,278 @@
+Option Explicit
+
+Private Const MASTER_SHEET As String = "MasterList"
+Private Const DC_COLUMN As Long = 5
+Private Const LAST_OUTPUT_COLUMN As Long = 16
+
+Public Sub BuildDCTabs()
+
+    Dim wb As Workbook
+    Dim wsMaster As Worksheet
+
+    Dim dcSheets As Object
+    Dim targetSheets As Object
+    Dim nextRows As Object
+
+    Dim lastRow As Long
+    Dim sourceRow As Long
+
+    Dim dcValue As String
+    Dim sheetName As String
+
+    Dim wsTarget As Worksheet
+    Dim nextRow As Long
+
+    Dim key As Variant
+
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+
+    Set wb = ThisWorkbook
+    Set wsMaster = wb.Worksheets(MASTER_SHEET)
+
+    Set dcSheets = CreateObject("Scripting.Dictionary")
+    Set targetSheets = CreateObject("Scripting.Dictionary")
+    Set nextRows = CreateObject("Scripting.Dictionary")
+
+    lastRow = wsMaster.Cells(wsMaster.rows.Count, DC_COLUMN).End(xlUp).Row
+
+    Application.StatusBar = "Collecting DC values..."
+
+    For sourceRow = 2 To lastRow
+
+        dcValue = Trim$(CStr(wsMaster.Cells(sourceRow, DC_COLUMN).Value))
+
+        If Len(dcValue) > 0 Then
+
+            sheetName = SafeSheetName(dcValue)
+
+            If Not dcSheets.Exists(sheetName) Then
+                dcSheets.Add sheetName, dcValue
+            End If
+
+        End If
+
+    Next sourceRow
+
+    Application.StatusBar = "Removing existing DC tabs..."
+
+    For Each key In dcSheets.Keys
+
+        If WorksheetExists(CStr(key)) Then
+            wb.Worksheets(CStr(key)).Delete
+        End If
+
+    Next key
+
+    Application.StatusBar = "Creating DC tabs..."
+
+    For Each key In dcSheets.Keys
+
+        Set wsTarget = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+
+        wsTarget.Name = CStr(key)
+
+        wsMaster.Range( _
+            wsMaster.Cells(1, 1), _
+            wsMaster.Cells(1, LAST_OUTPUT_COLUMN)).Value = _
+            wsMaster.Range( _
+            wsMaster.Cells(1, 1), _
+            wsMaster.Cells(1, LAST_OUTPUT_COLUMN)).Value
+
+        wsTarget.Range("A1:P1").Value = wsMaster.Range("A1:P1").Value
+
+        targetSheets.Add wsTarget.Name, wsTarget.Name
+        nextRows.Add wsTarget.Name, 2
+
+    Next key
+
+    Application.StatusBar = "Copying records..."
+
+    For sourceRow = 2 To lastRow
+
+        If sourceRow Mod 100 = 0 Then
+
+            Application.StatusBar = _
+                "BuildDCTabs Progress: " & _
+                Format(sourceRow / lastRow, "0%") & _
+                " (" & Format(sourceRow, "#,##0") & _
+                " of " & Format(lastRow, "#,##0") & ")"
+
+            DoEvents
+
+        End If
+
+        dcValue = Trim$(CStr(wsMaster.Cells(sourceRow, DC_COLUMN).Value))
+
+        If Len(dcValue) > 0 Then
+
+            sheetName = SafeSheetName(dcValue)
+
+            Set wsTarget = wb.Worksheets(sheetName)
+
+            nextRow = nextRows(sheetName)
+
+            wsTarget.Cells(nextRow, 1).Resize(1, LAST_OUTPUT_COLUMN).Value = _
+                wsMaster.Cells(sourceRow, 1).Resize(1, LAST_OUTPUT_COLUMN).Value
+
+            nextRows(sheetName) = nextRow + 1
+
+        End If
+
+    Next sourceRow
+
+    Application.StatusBar = "Formatting DC sheets..."
+
+    For Each key In targetSheets.Keys
+
+        Set wsTarget = wb.Worksheets(CStr(key))
+
+        FormatDCSheet wsTarget
+
+    Next key
+
+    Application.StatusBar = "Applying tab colors..."
+
+    ApplyAlternatingTabColors
+
+    Application.StatusBar = False
+
+    Application.DisplayAlerts = True
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+
+    MsgBox _
+        dcSheets.Count & _
+        " DC tabs were created successfully.", _
+        vbInformation, _
+        "Build DC Tabs Complete"
+
+End Sub
+
+Private Sub FormatDCSheet(ByVal ws As Worksheet)
+
+    Dim lastRow As Long
+    Dim lastCol As Long
+    Dim tbl As ListObject
+    Dim tableRange As Range
+
+    lastRow = ws.Cells(ws.rows.Count, 1).End(xlUp).Row
+    lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+
+    If lastRow < 2 Then Exit Sub
+
+    On Error Resume Next
+
+    For Each tbl In ws.ListObjects
+        tbl.Delete
+    Next tbl
+
+    On Error GoTo 0
+
+    ws.UsedRange.Interior.Pattern = xlNone
+
+    Set tableRange = ws.Range( _
+        ws.Cells(1, 1), _
+        ws.Cells(lastRow, lastCol))
+
+    Set tbl = ws.ListObjects.Add( _
+        xlSrcRange, _
+        tableRange, _
+        , _
+        xlYes)
+
+    tbl.Name = "TBL_" & _
+               Replace( _
+               Replace(ws.Name, " ", "_"), _
+               "-", "_")
+
+    tbl.TableStyle = "TableStyleMedium7"
+
+    tbl.ShowTableStyleRowStripes = True
+    tbl.ShowTableStyleColumnStripes = False
+
+    With tbl.Sort
+
+        .SortFields.Clear
+
+        .SortFields.Add key:=ws.Range("A2:A" & lastRow)
+        .SortFields.Add key:=ws.Range("B2:B" & lastRow)
+        .SortFields.Add key:=ws.Range("C2:C" & lastRow)
+
+        .Header = xlYes
+        .Apply
+
+    End With
+
+    ws.Columns.AutoFit
+
+    ws.Activate
+
+    ActiveWindow.FreezePanes = False
+    ws.Range("A2").Select
+    ActiveWindow.FreezePanes = True
+
+End Sub
+
+Private Sub ApplyAlternatingTabColors()
+
+    Dim ws As Worksheet
+    Dim visibleTabCount As Long
+
+    For Each ws In ThisWorkbook.Worksheets
+
+        If ws.Visible = xlSheetVisible Then
+
+            visibleTabCount = visibleTabCount + 1
+
+            If visibleTabCount Mod 2 = 1 Then
+
+                ws.Tab.Color = RGB(21, 96, 13)
+
+            Else
+
+                ws.Tab.ColorIndex = xlColorIndexNone
+
+            End If
+
+        End If
+
+    Next ws
+
+End Sub
+
+Private Function WorksheetExists(ByVal sheetName As String) As Boolean
+
+    Dim ws As Worksheet
+
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(sheetName)
+    On Error GoTo 0
+
+    WorksheetExists = Not ws Is Nothing
+
+End Function
+
+Private Function SafeSheetName(ByVal sourceText As String) As String
+
+    Dim resultText As String
+
+    resultText = sourceText
+
+    resultText = Replace(resultText, "/", "-")
+    resultText = Replace(resultText, "\", "-")
+    resultText = Replace(resultText, "[", "(")
+    resultText = Replace(resultText, "]", ")")
+    resultText = Replace(resultText, "*", "")
+    resultText = Replace(resultText, "?", "")
+    resultText = Replace(resultText, ":", "-")
+
+    If Len(resultText) > 31 Then
+        resultText = Left$(resultText, 31)
+    End If
+
+    SafeSheetName = Trim$(resultText)
+
+End Function
+

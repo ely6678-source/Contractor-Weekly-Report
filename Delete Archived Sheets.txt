@@ -1,0 +1,23 @@
+Public Sub CleanupArchivedSheets()
+
+    Dim ws As Worksheet
+
+    Application.DisplayAlerts = False
+
+    For Each ws In ThisWorkbook.Worksheets
+
+        If ws.Name = "NewSheet" Then
+            ws.Delete
+        End If
+On Error Resume Next
+        If Left$(ws.Name, 13) = "EnrichBackup_" Then
+            ws.Delete
+        End If
+
+    Next ws
+
+    Application.DisplayAlerts = True
+
+    MsgBox "Archive worksheets removed.", vbInformation
+
+End Sub

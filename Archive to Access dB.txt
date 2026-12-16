@@ -1,0 +1,371 @@
+Option Explicit
+
+Private Const ACCESS_DB As String = "S:\OpsRptng\ITS\ReportBuilder\Weekly_Contractor_Report.accdb"
+
+Public Sub ArchiveWeeklyDataToAccess()
+
+    Dim cn As Object
+    Dim wsNew As Worksheet
+    Dim wsBackup As Worksheet
+    
+    Dim lastRow As Long
+    Dim rowNumber As Long
+    Dim currentRow As Long
+
+    Dim sql As String
+    Dim workbookName As String
+    Dim reportDate As Date
+    Dim importDate As Date
+
+    Dim newSheetCount As Long
+    Dim enrichCount As Long
+
+    Dim errorNumber As Long
+    Dim errorDescription As String
+    Dim currentStage As String
+
+    On Error GoTo ArchiveError
+    ShowStage "Archive started"
+
+    currentStage = "Locating NewSheet"
+    ShowStage currentStage
+
+    Set wsNew = ThisWorkbook.Worksheets("NewSheet")
+
+    currentStage = "Locating the newest EnrichBackup worksheet"
+    ShowStage currentStage
+
+    Set wsBackup = LatestEnrichBackupSheet()
+
+    If wsBackup Is Nothing Then
+        MsgBox "No worksheet beginning with 'EnrichBackup_' was found.", vbCritical, "Archive stopped"
+        Exit Sub
+    End If
+
+    workbookName = ThisWorkbook.Name
+    reportDate = Date
+    importDate = Now
+
+    currentStage = "Checking Access database path"
+    ShowStage currentStage
+
+If Len(Dir$(ACCESS_DB)) = 0 Then
+    Err.Raise vbObjectError + 1000, _
+              "ArchiveWeeklyDataToAccess", _
+              "Database not found: " & ACCESS_DB
+End If
+
+currentStage = "Creating database connection"
+ShowStage currentStage
+Set cn = CreateObject("ADODB.Connection")
+
+cn.ConnectionTimeout = 15
+cn.CommandTimeout = 30
+
+currentStage = "Opening Access database connection"
+ShowStage currentStage
+
+cn.Open "Provider=Microsoft.ACE.OLEDB.12.0;Data Source=" & ACCESS_DB & ";"
+
+currentStage = "Access connection opened"
+ShowStage currentStage
+
+currentStage = "Beginning database transaction"
+ShowStage currentStage
+
+cn.BeginTrans
+
+currentStage = "Transaction started"
+ShowStage currentStage
+
+currentStage = "Archiving NewSheet"
+ShowStage currentStage
+
+    lastRow = wsNew.Cells(wsNew.rows.Count, "B").End(xlUp).Row
+
+    For rowNumber = 2 To lastRow
+
+    currentRow = rowNumber
+
+    If Len(Trim$(CStr(wsNew.Cells(rowNumber, "B").Value2))) > 0 Then
+
+            sql = "INSERT INTO tblNewSheetHistory "
+            sql = sql & "(ImportDate, ReportDate, ReportWorkbook, SourceWorksheet, SequenceNum, LastName, FirstName, GroupName, ContractNumber, CompanyName) "
+            sql = sql & "VALUES ("
+            sql = sql & AccessDateValue(importDate) & ","
+            sql = sql & AccessDateValue(reportDate) & ","
+            sql = sql & AccessTextValue(workbookName) & ","
+            sql = sql & AccessTextValue(wsNew.Name) & ","
+            sql = sql & AccessSequenceValue(wsNew.Cells(rowNumber, "A").Value2, rowNumber - 1) & ","
+            sql = sql & AccessTextValue(wsNew.Cells(rowNumber, "B").Value2) & ","
+            sql = sql & AccessTextValue(wsNew.Cells(rowNumber, "C").Value2) & ","
+            sql = sql & AccessTextValue(wsNew.Cells(rowNumber, "D").Value2) & ","
+            sql = sql & AccessTextValue(wsNew.Cells(rowNumber, "E").Value2) & ","
+            sql = sql & AccessTextValue(wsNew.Cells(rowNumber, "F").Value2)
+            sql = sql & ")"
+
+            cn.Execute sql, , 128
+            newSheetCount = newSheetCount + 1
+
+        End If
+
+If rowNumber Mod 100 = 0 Then
+    Debug.Print Format$(Now, "hh:nn:ss") & _
+                " - NewSheet Row " & rowNumber
+End If
+
+    Next rowNumber
+
+currentStage = "Archiving " & wsBackup.Name
+ShowStage currentStage
+
+    lastRow = LastEnrichBackupRow(wsBackup)
+
+For rowNumber = 2 To lastRow
+
+    currentRow = rowNumber
+
+    If EnrichBackupRowHasData(wsBackup, rowNumber) Then
+
+            sql = "INSERT INTO tblEnrichBackupHistory "
+            sql = sql & "(ImportDate, ReportDate, ReportWorkbook, SourceWorkbook, CompanyName, LastName, FirstName, ConcatField, DC, SSAOrOther, Affiliation, ContractNumber, PricingStructure, FY25SpendData, FY25Spend, FY26SpendData, FY26Spend, FY27SpendData, FY27Spend, Description) "
+            sql = sql & "VALUES ("
+            sql = sql & AccessDateValue(importDate) & ","
+            sql = sql & AccessDateValue(reportDate) & ","
+            sql = sql & AccessTextValue(workbookName) & ","
+            sql = sql & AccessTextValue(wsBackup.Name) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "A").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "B").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "C").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "D").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "E").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "F").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "G").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "H").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "I").Value2) & ","
+            sql = sql & AccessNumberValue(wsBackup.Cells(rowNumber, "J").Value2) & ","
+            sql = sql & AccessNumberValue(wsBackup.Cells(rowNumber, "K").Value2) & ","
+            sql = sql & AccessNumberValue(wsBackup.Cells(rowNumber, "L").Value2) & ","
+            sql = sql & AccessNumberValue(wsBackup.Cells(rowNumber, "M").Value2) & ","
+            sql = sql & AccessNumberValue(wsBackup.Cells(rowNumber, "N").Value2) & ","
+            sql = sql & AccessNumberValue(wsBackup.Cells(rowNumber, "O").Value2) & ","
+            sql = sql & AccessTextValue(wsBackup.Cells(rowNumber, "P").Value2)
+            sql = sql & ")"
+
+            cn.Execute sql, , 128
+            enrichCount = enrichCount + 1
+
+        End If
+        
+If rowNumber Mod 100 = 0 Then
+    Debug.Print Format$(Now, "hh:nn:ss") & _
+                " - " & wsBackup.Name & _
+                " Row " & rowNumber
+End If
+    
+    Next rowNumber
+
+currentStage = "Committing transaction"
+ShowStage currentStage
+
+cn.CommitTrans
+
+currentStage = "Transaction committed"
+ShowStage currentStage
+    cn.Close
+    Set cn = Nothing
+
+    Application.StatusBar = False
+    MsgBox "Archive completed successfully." & vbCrLf & vbCrLf & "NewSheet records archived: " & Format$(newSheetCount, "#,##0") & vbCrLf & "EnrichBackup records archived: " & Format$(enrichCount, "#,##0") & vbCrLf & vbCrLf & "Archived backup: " & wsBackup.Name, vbInformation, "Archive complete"
+
+    Exit Sub
+
+ArchiveError:
+
+    errorNumber = Err.Number
+    errorDescription = Err.Description
+
+    On Error Resume Next
+
+    If Not cn Is Nothing Then
+
+        If cn.State <> 0 Then
+            cn.RollbackTrans
+            cn.Close
+        End If
+
+    End If
+
+    Set cn = Nothing
+
+    Application.StatusBar = False
+
+    MsgBox "Archive failed during:" & vbCrLf & _
+           currentStage & vbCrLf & vbCrLf & _
+           "Row: " & currentRow & vbCrLf & vbCrLf & _
+           "Error " & errorNumber & ": " & _
+           errorDescription, _
+           vbCritical, _
+           "Archive failed"
+
+End Sub
+
+Private Function LatestEnrichBackupSheet() As Worksheet
+
+    Dim ws As Worksheet
+    Dim selectedSheet As Worksheet
+    Dim selectedName As String
+
+    For Each ws In ThisWorkbook.Worksheets
+
+        If Left$(ws.Name, 13) = "EnrichBackup_" Then
+
+            If selectedSheet Is Nothing Then
+                Set selectedSheet = ws
+                selectedName = ws.Name
+            ElseIf StrComp(ws.Name, selectedName, vbTextCompare) > 0 Then
+                Set selectedSheet = ws
+                selectedName = ws.Name
+            End If
+
+        End If
+
+    Next ws
+
+    Set LatestEnrichBackupSheet = selectedSheet
+
+End Function
+
+Private Function LastEnrichBackupRow(ByVal ws As Worksheet) As Long
+
+    Dim columnNumber As Long
+    Dim candidateRow As Long
+    Dim maximumRow As Long
+
+    For columnNumber = 1 To 16
+
+        candidateRow = ws.Cells(ws.rows.Count, columnNumber).End(xlUp).Row
+
+        If candidateRow > maximumRow Then
+            maximumRow = candidateRow
+        End If
+
+    Next columnNumber
+
+    LastEnrichBackupRow = maximumRow
+
+End Function
+
+Private Function EnrichBackupRowHasData(ByVal ws As Worksheet, ByVal rowNumber As Long) As Boolean
+
+    Dim columnNumber As Long
+
+    For columnNumber = 1 To 16
+
+        If IsError(ws.Cells(rowNumber, columnNumber).Value2) Then
+            EnrichBackupRowHasData = True
+            Exit Function
+        End If
+
+        If Len(Trim$(CStr(ws.Cells(rowNumber, columnNumber).Value2))) > 0 Then
+            EnrichBackupRowHasData = True
+            Exit Function
+        End If
+
+    Next columnNumber
+
+End Function
+
+Private Function AccessTextValue(ByVal sourceValue As Variant) As String
+
+    Dim textValue As String
+
+    If IsError(sourceValue) Then
+        AccessTextValue = "Null"
+        Exit Function
+    End If
+
+    If IsNull(sourceValue) Then
+        AccessTextValue = "Null"
+        Exit Function
+    End If
+
+    If IsEmpty(sourceValue) Then
+        AccessTextValue = "Null"
+        Exit Function
+    End If
+
+    textValue = Trim$(CStr(sourceValue))
+
+    If Len(textValue) = 0 Then
+        AccessTextValue = "Null"
+        Exit Function
+    End If
+
+    textValue = Replace(textValue, "'", "''")
+    AccessTextValue = "'" & textValue & "'"
+
+End Function
+
+Private Function AccessNumberValue(ByVal sourceValue As Variant) As String
+
+    Dim textValue As String
+    Dim numericValue As Double
+
+    If IsError(sourceValue) Then
+        AccessNumberValue = "Null"
+        Exit Function
+    End If
+
+    If IsNull(sourceValue) Then
+        AccessNumberValue = "Null"
+        Exit Function
+    End If
+
+    If IsEmpty(sourceValue) Then
+        AccessNumberValue = "Null"
+        Exit Function
+    End If
+
+    textValue = Trim$(CStr(sourceValue))
+
+    If Len(textValue) = 0 Then
+        AccessNumberValue = "Null"
+        Exit Function
+    End If
+
+    If IsNumeric(sourceValue) Then
+        numericValue = CDbl(sourceValue)
+        AccessNumberValue = Trim$(Str$(numericValue))
+    Else
+        AccessNumberValue = "Null"
+    End If
+
+End Function
+
+Private Function AccessSequenceValue(ByVal sourceValue As Variant, ByVal fallbackValue As Long) As String
+
+    If IsNumeric(sourceValue) Then
+        AccessSequenceValue = CStr(CLng(sourceValue))
+    Else
+        AccessSequenceValue = CStr(fallbackValue)
+    End If
+
+End Function
+
+Private Function AccessDateValue(ByVal sourceDate As Date) As String
+
+    AccessDateValue = "#" & Format$(sourceDate, "yyyy-mm-dd hh:nn:ss") & "#"
+
+End Function
+Private Sub ShowStage(ByVal stageText As String)
+
+    Application.StatusBar = stageText
+    DoEvents
+
+    Debug.Print Format$(Now, "hh:nn:ss") & " - " & stageText
+
+End Sub
+
+
+

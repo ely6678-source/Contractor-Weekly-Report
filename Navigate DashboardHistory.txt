@@ -1,0 +1,23 @@
+Public Sub OpenDashboardHistory()
+
+    Dim ws As Worksheet
+
+    On Error GoTo SheetNotFound
+
+    Set ws = ThisWorkbook.Worksheets("DashboardHistory")
+
+    ws.Visible = xlSheetVisible
+    ws.Activate
+
+    Application.Goto ws.Range("A1"), True
+
+    Exit Sub
+
+SheetNotFound:
+
+    MsgBox "Worksheet 'DashboardHistory' was not found.", _
+           vbExclamation, _
+           "Sheet Not Found"
+
+End Sub
+

@@ -1,0 +1,25 @@
+Public Sub UpdateDashboardHistory()
+
+    Dim wsHist As Worksheet
+    Dim wsDash As Worksheet
+    Dim nextRow As Long
+    Dim currentCount As Long
+
+    Set wsHist = ThisWorkbook.Worksheets("DashboardHistory")
+    Set wsDash = ThisWorkbook.Worksheets("Dash")
+
+    currentCount = CLng(wsDash.Range("A100").Value)
+
+    nextRow = wsHist.Cells(wsHist.rows.Count, "A").End(xlUp).Row + 1
+
+    wsHist.Cells(nextRow, "A").Value = Date
+    wsHist.Cells(nextRow, "B").Value = currentCount
+
+    'Hide history sheet and return user to dashboard
+    wsHist.Visible = xlSheetHidden
+    wsDash.Activate
+
+    Application.Goto wsDash.Range("A1"), True
+
+End Sub
+
